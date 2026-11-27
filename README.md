@@ -10,6 +10,7 @@ WaBook / mdBook 结构 markdown 图书的一键 PDF 构建工具。
 | **pandoc 3.x** | 从 [pandoc.org](https://pandoc.org) 下载便携版解压即可;可用环境变量 `PANDOC` 指定可执行文件路径 |
 | **XeLaTeX** | 推荐 MiKTeX;编译中缺失宏包时自动下载安装(`--enable-installer`,不改任何配置) |
 | **系统中文字体** | 正文 Cambria、中文 SimHei(黑体,可用 `CJK_FONT` 环境变量切换)、代码 Consolas(均为 Windows 自带) |
+| **pikepdf**(可选) | 编译后修正 PDF 文本层的字体反查表(见"文本层可复制性")。已写在 `build.py` 顶部的 PEP 723 内联依赖里,`uv run build.py` 会自动装好;用 `python build.py` 且未安装时跳过该步并提示 |
 
 ## 测试图书
 
@@ -19,15 +20,16 @@ WaBook / mdBook 结构 markdown 图书的一键 PDF 构建工具。
 ## 用法
 
 ```bash
-python build.py <图书根目录> [PDF输出目录]
+uv run build.py <图书根目录> [PDF输出目录]      # 推荐:uv 按 PEP 723 自动装好 pikepdf
+python build.py <图书根目录> [PDF输出目录]      # 无 uv 时可用,跳过文本层修正
 ```
 
 示例:
 
 ```bash
-python build.py D:\books\my-book            # 输出到当前目录
-python build.py D:\books\my-book D:\out     # 输出到指定目录
-python build.py --verbose D:\books\my-book  # 详细模式
+uv run build.py D:\books\my-book            # 输出到当前目录
+uv run build.py D:\books\my-book D:\out     # 输出到指定目录
+uv run build.py --verbose D:\books\my-book  # 详细模式
 ```
 
 产物: `<PDF输出目录>/book.pdf`,可用环境变量 `PDF_NAME` 改名。
@@ -58,11 +60,23 @@ python build.py --verbose D:\books\my-book  # 详细模式
 - 代码块浅灰底、语法高亮,超长行自动折行(不超出页边距)
 - 正文 12pt、1.25 倍行距、2.5cm 边距;目录链接跳转保持阅读器当前缩放
 
+## 文本层可复制性
+
+PDF 内容流里存的是字形编号,复制/检索要靠字体的 ToUnicode 反查表还原字符。有两类失真,已处理:
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 代码块/正文的 `-` 复制成 `‐`(U+2010)或 `‑`(U+2011) | Consolas/Cambria 把 U+002D 与 U+2010/U+2011 登记在同一字形上,反查只能挑一个 | 编译后用 pikepdf 把反查表中指向 U+2010/U+2011 的条目改写回 U+002D(`fix_tounicode_hyphen`) |
+| `reflect.Value` 复制成 `re lect.Value`、`float64` 成 `loat64` | `fi`/`fl`/`ff` 连字:一个字形对应两个字符,反查必然丢一个 | 正文字体关闭连字(`Ligatures=CommonOff`) |
+
+两者都只改文字层,不动内容流与字形,所以排版和鼠标划词行为与原来完全一致。
+(不用 XeTeX 的 `\XeTeXgenerateactualtext`:它给每段文字套 `/Span`+ActualText,把一行拆成上百个文本对象,划词会跳字,文件也增大约 70%。)
+
 ## 内部结构
 
 | 文件 | 作用 |
 |---|---|
-| `build.py` | 展开 SUMMARY + 调用 pandoc 编译(Python 3,类型注解) |
+| `build.py` | 展开 SUMMARY + 调用 pandoc 编译 + 修正 PDF 文本层(Python 3,类型注解) |
 | `header.tex` | LaTeX 定制:目录后另起一页、两级目录、代码灰底、超长行折行 |
 
 中间文件在系统临时目录,编译后自动清理;不在图书目录留下任何文件。

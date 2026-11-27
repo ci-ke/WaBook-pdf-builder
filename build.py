@@ -1,14 +1,20 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["pikepdf"]
+# ///
 """WaBook/mdBook 结构 markdown 图书的一键 PDF 构建工具。
 
 用法:
-    python build.py <图书根目录> [PDF输出目录]
+    uv run build.py <图书根目录> [PDF输出目录]      # 推荐:uv 自动装好 pikepdf
+    python build.py <图书根目录> [PDF输出目录]      # pikepdf 缺失时跳过文本层修正
   选项:
     --verbose / -v   详细模式:打印聚合进度、完整 pandoc 命令,
                      并把 --verbose 透传给 pandoc(显示 xelatex 多轮编译过程)
   环境变量:
     PANDOC   pandoc 可执行文件路径(默认 "pandoc", 需在 PATH 中)
     PDF_NAME 输出 PDF 文件名(默认 "book.pdf")
+    CJK_FONT 中文字体名(默认 "SimHei")
 
 解析方式:按 SUMMARY.md 的顺序与包含关系展开各 md 文件,标题按原文格式
 透传(章 = #、节 = ##、三级 = ###);目录只有 SUMMARY 中的条目,前置文档
@@ -16,6 +22,7 @@
 
 不改动图书仓库任何文件;聚合中间文件在系统临时目录,编译后自动清理。
 """
+
 from __future__ import annotations
 
 import os
@@ -55,6 +62,78 @@ BARE_MARK_RE: re.Pattern[str] = re.compile(r"(?<!\\)([\^~])")
 
 SUP_SENTINEL: str = "\x01"
 SUB_SENTINEL: str = "\x02"
+
+# ---- PDF 文本层修正 ----
+# Consolas / Cambria 的字体 cmap 把 U+002D 和 U+2010/U+2011 登记在同一个字形上,
+# XeTeX 生成 ToUnicode 反查表(字形 -> Unicode)时只挑了一个,于是代码块、正文里的
+# ASCII "-" 复制/检索出来变成 U+2010(‐)/U+2011(‑)。源码里只有 ASCII "-",所以把
+# 反查表里指向这两个码位的条目改回 U+002D 即可。只改 ToUnicode(供文字抽取),不动
+# 内容流与字形,排版和鼠标划词行为完全不变。
+CMAP_SRC_DST_RE: re.Pattern[bytes] = re.compile(rb"^<([0-9A-Fa-f]{4})>\s*<([0-9A-Fa-f]{4,8})>\s*$")
+CMAP_RANGE_RE: re.Pattern[bytes] = re.compile(
+    rb"^<([0-9A-Fa-f]{4})>\s*<([0-9A-Fa-f]{4})>\s*<([0-9A-Fa-f]{4})>\s*$")
+HYPHEN_CODEPOINTS: tuple[bytes, ...] = (b"2010", b"2011")
+
+
+def fix_tounicode_hyphen(pdf_path: Path) -> int:
+    """把 PDF 各字体的 ToUnicode 反查表中 U+2010/U+2011 的映射改写为 U+002D。
+    返回改写条目数;pikepdf 不可用时返回 -1(跳过修正)。"""
+    try:
+        import pikepdf
+    except ImportError:
+        print("提示: 未安装 pikepdf,跳过文本层连字符修正(复制出的 \"-\" 可能不是 ASCII)",
+              file=sys.stderr)
+        print("     改用 uv run build.py 运行即可自动安装(PEP 723 内联依赖)", file=sys.stderr)
+        return -1
+
+    pdf = pikepdf.open(str(pdf_path))
+    hits: int = 0
+    for obj in pdf.objects:
+        try:
+            if not isinstance(obj, pikepdf.Stream):
+                continue
+            data: bytes = obj.read_bytes()
+        except Exception:
+            continue
+        if b"begincmap" not in data:  # 只处理 ToUnicode CMap
+            continue
+        # 逐行解析 bfchar/bfrange(CMap 里这两段可重复出现,需按行判断)
+        out: list[bytes] = []
+        section: bytes = b""
+        changed: int = 0
+        for line in data.split(b"\n"):
+            s: bytes = line.strip()
+            # 注意:CMap 里写作 "9 beginbfchar"(带条目计数),不能用 startswith
+            if b"beginbfchar" in s:
+                section = b"bfchar"
+            elif b"beginbfrange" in s:
+                section = b"bfrange"
+            elif b"endbfchar" in s or b"endbfrange" in s:
+                section = b""
+            elif section == b"bfchar":
+                m = CMAP_SRC_DST_RE.match(s)
+                if m and m.group(2) in HYPHEN_CODEPOINTS:
+                    line = line.replace(b"<" + m.group(2) + b">", b"<002D>")
+                    changed += 1
+            elif section == b"bfrange":
+                m = CMAP_RANGE_RE.match(s)
+                # 仅处理"单元素 range";真正的区间(起始即连字符)需拆分,原样保留并告警
+                if m and m.group(3) in HYPHEN_CODEPOINTS:
+                    if m.group(1) == m.group(2):
+                        line = line.replace(b"<" + m.group(3) + b">", b"<002D>")
+                        changed += 1
+                    else:
+                        print("警告: ToUnicode 有以连字符起始的多元素 bfrange,未修正",
+                              file=sys.stderr)
+            out.append(line)
+        if changed:
+            obj.write(b"\n".join(out))  # 写回时自动重新压缩
+            hits += changed
+    tmp: Path = pdf_path.with_suffix(".tounicode.pdf")
+    pdf.save(str(tmp))
+    pdf.close()
+    tmp.replace(pdf_path)
+    return hits
 
 
 def esc_math(s: str) -> str:
@@ -167,7 +246,7 @@ def main() -> int:
     summary_path: Path = book_dir / "SUMMARY.md"
     if not summary_path.exists():
         print("错误: 未找到", summary_path, file=sys.stderr)
-        print("用法: python build.py <图书根目录> [PDF输出目录]", file=sys.stderr)
+        print("用法: uv run build.py <图书根目录> [PDF输出目录]", file=sys.stderr)
         return 1
 
     # ---- 按 SUMMARY.md 展开各章节 ----
@@ -230,8 +309,11 @@ def main() -> int:
         "-V", "mainfont=Cambria",
         # 清空 XeTeX 的 tex-text 输入映射:fontspec 对正文字体默认启用它,
         # 会把 " (U+0022) 逐字符改写为弯引号 ” (U+201D)、' 改写为 ’ 等,
-        # 即使 pandoc 侧已关 smart 也会在 XeLaTeX 层再次替换;置空以尊重原文
-        "-V", "mainfontoptions=Mapping=",
+        # 即使 pandoc 侧已关 smart 也会在 XeLaTeX 层再次替换;置空以尊重原文。
+        # Ligatures=CommonOff:关闭 fi/fl/ff 连字。连字是"一个字形两个字符",
+        # ToUnicode 只能记录其中一个,会让 extract 出的 reflect/float64/flag
+        # 变成 re lect/loat64/lag(词首字母被吞),检索与复制失真。
+        "-V", "mainfontoptions=Mapping=,Ligatures=CommonOff",
         "-V", f"CJKmainfont={cjk_font}",
         "-V", "monofont=Consolas",
         "-V", "fontsize=12pt",
@@ -250,6 +332,9 @@ def main() -> int:
     if proc.returncode != 0:
         print(f"pandoc 编译失败 (退出码 {proc.returncode})", file=sys.stderr)
         return proc.returncode if proc.returncode is not None else 1
+    n_fixed: int = fix_tounicode_hyphen(pdf_out)
+    if n_fixed > 0:
+        print(f"[文本层] 连字符反查表已修正 {n_fixed} 处")
     shutil.rmtree(tmp_dir, ignore_errors=True)
     print("完成:", pdf_out)
     return 0
