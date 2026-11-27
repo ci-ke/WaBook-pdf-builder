@@ -354,14 +354,22 @@ def main() -> int:
     print("输出 PDF:", pdf_out)
     print("调用 pandoc:", pandoc)
     print("PDF 引擎:", xelatex)
-    proc: subprocess.CompletedProcess[str] = subprocess.run([pandoc, *args], check=False)
-    if proc.returncode != 0:
-        print(f"pandoc 编译失败 (退出码 {proc.returncode})", file=sys.stderr)
-        return proc.returncode if proc.returncode is not None else 1
-    n_fixed: int = fix_tounicode_hyphen(pdf_out)
+    # 编译失败/中断也要清掉聚合中间文件,故用 try/finally 包住
+    try:
+        try:
+            proc: subprocess.CompletedProcess[str] = subprocess.run([pandoc, *args], check=False)
+        except OSError as exc:  # pandoc 不存在/不可执行:别抛 traceback
+            print(f"无法执行 pandoc ({pandoc}): {exc}", file=sys.stderr)
+            print("提示: 用 PANDOC 环境变量指定 pandoc 可执行文件", file=sys.stderr)
+            return 1
+        if proc.returncode != 0:
+            print(f"pandoc 编译失败 (退出码 {proc.returncode})", file=sys.stderr)
+            return proc.returncode if proc.returncode is not None else 1
+        n_fixed: int = fix_tounicode_hyphen(pdf_out)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
     if n_fixed > 0:
         print(f"[文本层] 连字符反查表已修正 {n_fixed} 处")
-    shutil.rmtree(tmp_dir, ignore_errors=True)
     print("完成:", pdf_out)
     return 0
 
