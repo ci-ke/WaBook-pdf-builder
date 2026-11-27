@@ -8,7 +8,7 @@ WaBook / mdBook 结构 markdown 图书的一键 PDF 构建工具。
 | 依赖 | 说明 |
 |---|---|
 | **pandoc 3.x** | 从 [pandoc.org](https://pandoc.org) 下载便携版解压即可;可用环境变量 `PANDOC` 指定可执行文件路径 |
-| **XeLaTeX** | 推荐 MiKTeX;编译中缺失宏包时自动下载安装(`--enable-installer`,不改任何配置) |
+| **XeLaTeX** | 推荐 MiKTeX;编译中缺失宏包时自动下载安装(`--enable-installer`,不改任何配置)。不在 PATH 时用 `XELATEX` 指定可执行文件或 bin 目录 |
 | **系统中文字体** | 正文 Cambria、中文 SimHei(黑体,可用 `CJK_FONT` 环境变量切换)、代码 Consolas(均为 Windows 自带) |
 | **pikepdf**(可选) | 编译后修正 PDF 文本层的字体反查表(见"文本层可复制性")。已写在 `build.py` 顶部的 PEP 723 内联依赖里,`uv run build.py` 会自动装好;用 `python build.py` 且未安装时跳过该步并提示 |
 
@@ -20,26 +20,27 @@ WaBook / mdBook 结构 markdown 图书的一键 PDF 构建工具。
 ## 用法
 
 ```bash
-uv run build.py <图书根目录> [PDF输出目录]      # 推荐:uv 按 PEP 723 自动装好 pikepdf
-python build.py <图书根目录> [PDF输出目录]      # 无 uv 时可用,跳过文本层修正
+uv run build.py <图书根目录> [输出PDF文件或目录]   # 推荐:uv 按 PEP 723 自动装好 pikepdf
+python build.py <图书根目录> [输出PDF文件或目录]   # 无 uv 时可用,跳过文本层修正
 ```
+
+第二个参数以 `.pdf` 结尾视为输出文件，否则视为输出目录（生成 `目录/book.pdf`）；省略时输出到当前目录的 `book.pdf`。
 
 示例:
 
 ```bash
-uv run build.py D:\books\my-book            # 输出到当前目录
-uv run build.py D:\books\my-book D:\out     # 输出到指定目录
-uv run build.py --verbose D:\books\my-book  # 详细模式
+uv run build.py D:\books\my-book                          # → 当前目录\book.pdf
+uv run build.py D:\books\my-book D:\out                   # → D:\out\book.pdf
+uv run build.py D:\books\my-book D:\out\go-book.pdf       # → 指定的文件名
+uv run build.py --verbose D:\books\my-book D:\out         # 详细模式
 ```
-
-产物: `<PDF输出目录>/book.pdf`,可用环境变量 `PDF_NAME` 改名。
 
 ## 环境变量
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `PANDOC` | `pandoc` | pandoc 可执行文件路径(PATH 中可直接调用时无需设置) |
-| `PDF_NAME` | `book.pdf` | 输出 PDF 文件名 |
+| `XELATEX` | `xelatex` | XeLaTeX 可执行文件路径,或直接给 bin 目录(如 MiKTeX portable 的 `...\miktex\bin\x64`,自动补 `xelatex.exe`);PATH 中可直接调用时无需设置 |
 | `CJK_FONT` | `SimHei` | 中文字体名(如 `Noto Serif SC`、`STZhongsong` 等,需系统已安装) |
 
 ## 解析方式
@@ -88,4 +89,4 @@ PDF 内容流里存的是字形编号,复制/检索要靠字体的 ToUnicode 反
 | 封面文件(默认 `index.md`) | `build.py` 中 `file == "index.md"` 分支 |
 | 目录深度(默认三级) | `header.tex` 中 `tocdepth` |
 | 字号/行距/边距/字体 | `build.py` 的 `-V` 参数与 `header.tex` |
-| 输出文件名 | 环境变量 `PDF_NAME` |
+| 输出路径 | `build.py` 第二个参数(给 `.pdf` 文件或目录) |

@@ -6,14 +6,16 @@
 """WaBook/mdBook 结构 markdown 图书的一键 PDF 构建工具。
 
 用法:
-    uv run build.py <图书根目录> [PDF输出目录]      # 推荐:uv 自动装好 pikepdf
-    python build.py <图书根目录> [PDF输出目录]      # pikepdf 缺失时跳过文本层修正
+    uv run build.py <图书根目录> [输出PDF文件或目录]   # 推荐:uv 自动装好 pikepdf
+    python build.py <图书根目录> [输出PDF文件或目录]   # pikepdf 缺失时跳过文本层修正
+  第二个参数以 .pdf 结尾视为输出文件,否则视为输出目录(生成 目录/book.pdf);
+  省略时输出到当前目录的 book.pdf。
   选项:
     --verbose / -v   详细模式:打印聚合进度、完整 pandoc 命令,
                      并把 --verbose 透传给 pandoc(显示 xelatex 多轮编译过程)
   环境变量:
     PANDOC   pandoc 可执行文件路径(默认 "pandoc", 需在 PATH 中)
-    PDF_NAME 输出 PDF 文件名(默认 "book.pdf")
+    XELATEX  XeLaTeX 可执行文件路径或 bin 目录(默认 "xelatex", 需在 PATH 中)
     CJK_FONT 中文字体名(默认 "SimHei")
 
 解析方式:按 SUMMARY.md 的顺序与包含关系展开各 md 文件,标题按原文格式
@@ -232,21 +234,45 @@ def load_chapter(file_path: Path, flatten: bool) -> str:
     return sanitize(body)
 
 
+def resolve_xelatex(value: str) -> str:
+    """解析 XELATEX 环境变量:可给可执行文件路径,也可直接给 bin 目录
+    (如 MiKTeX portable 的 ...\\miktex\\bin\\x64),自动补 xelatex(.exe)。
+    保持默认 "xelatex" 时由 pandoc 按 PATH 查找。"""
+    d: Path = Path(value)
+    if d.is_dir():
+        for name in ("xelatex.exe", "xelatex"):
+            cand: Path = d / name
+            if cand.exists():
+                return str(cand)
+    return value
+
+
+def resolve_output(arg: str | None) -> Path:
+    """解析输出路径参数:以 .pdf 结尾视为输出文件路径,否则视为输出目录
+    (生成 目录/book.pdf);缺省输出到当前目录的 book.pdf。"""
+    if arg is None:
+        return Path.cwd() / "book.pdf"
+    p: Path = Path(arg)
+    if p.suffix.lower() == ".pdf":
+        return p.resolve()
+    return (p / "book.pdf").resolve()
+
+
 def main() -> int:
     raw_args: list[str] = sys.argv[1:]
     verbose: bool = "--verbose" in raw_args or "-v" in raw_args
     pos_args: list[str] = [a for a in raw_args if not a.startswith("-")]
 
     book_dir: Path = Path(pos_args[0]).resolve() if pos_args else Path.cwd()
-    out_dir: Path = Path(pos_args[1]).resolve() if len(pos_args) > 1 else Path.cwd()
+    pdf_out: Path = resolve_output(pos_args[1] if len(pos_args) > 1 else None)
     pandoc: str = os.environ.get("PANDOC", "pandoc")
-    pdf_name: str = os.environ.get("PDF_NAME", "book.pdf")
+    xelatex: str = resolve_xelatex(os.environ.get("XELATEX", "xelatex"))
     cjk_font: str = os.environ.get("CJK_FONT", "SimHei")
 
     summary_path: Path = book_dir / "SUMMARY.md"
     if not summary_path.exists():
         print("错误: 未找到", summary_path, file=sys.stderr)
-        print("用法: uv run build.py <图书根目录> [PDF输出目录]", file=sys.stderr)
+        print("用法: uv run build.py <图书根目录> [输出PDF文件或目录]", file=sys.stderr)
         return 1
 
     # ---- 按 SUMMARY.md 展开各章节 ----
@@ -295,11 +321,10 @@ def main() -> int:
     md_file.write_text(final_md, encoding="utf-8")
 
     # ---- 调用 pandoc 编译 PDF ----
-    out_dir.mkdir(parents=True, exist_ok=True)
-    pdf_out: Path = out_dir / pdf_name
+    pdf_out.parent.mkdir(parents=True, exist_ok=True)
     args: list[str] = [
         str(md_file), "-o", str(pdf_out),
-        "--pdf-engine=xelatex",
+        "--pdf-engine=" + xelatex,
         "--pdf-engine-opt=--enable-installer",
         f"--resource-path={book_dir}",
         # -smart: pandoc 的 smart 扩展把直引号 " 智能配对为弯引号 ``/''，
@@ -326,8 +351,9 @@ def main() -> int:
         print("[pandoc]", pandoc, " ".join(args))
 
     print("图书目录:", book_dir)
-    print("输出目录:", out_dir)
+    print("输出 PDF:", pdf_out)
     print("调用 pandoc:", pandoc)
+    print("PDF 引擎:", xelatex)
     proc: subprocess.CompletedProcess[str] = subprocess.run([pandoc, *args], check=False)
     if proc.returncode != 0:
         print(f"pandoc 编译失败 (退出码 {proc.returncode})", file=sys.stderr)
